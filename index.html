@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smart Queue Management System</title>
+<style>
+:root{--red:#c8434f;--pink:#fde8eb;--bg:#fffafa;--card:#fff;--ink:#2b2a2e;--mute:#6d6870;--line:#efdadd;--ok:#2f7d57;--warn:#b5651d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 16px;background:var(--card);border-bottom:1px solid var(--line)}
+main{max-width:900px;margin:auto;padding:16px}
+h1{font-size:2rem;line-height:1.15;margin:8px 0}h2{font-size:1.15rem;margin:0 0 10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+.grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+input,select,button{font:inherit;min-height:44px;border-radius:10px;border:1px solid var(--line);padding:8px 12px;width:100%;background:#fff;color:var(--ink)}
+button{width:auto;cursor:pointer;background:var(--pink);border-color:var(--pink);font-weight:600}
+button.p{background:var(--red);border-color:var(--red);color:#fff}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
+.item{padding:10px 0;border-top:1px solid var(--line)}
+.mute{color:var(--mute);font-size:.9rem}
+.ticket{background:var(--red);color:#fff;border-radius:18px;padding:20px;text-align:center;margin-bottom:14px}
+.ticket b{display:block;font-size:4.5rem;line-height:1.1}
+.ticket hr{border:0;border-top:2px dashed #fff8;margin:14px 0}
+.num{font-size:1.8rem;font-weight:700;display:block}
+.bar{height:10px;background:var(--red);border-radius:5px}
+.demo{background:#fff1e0;color:var(--warn);text-align:center;padding:6px;font-size:.85rem}
+</style>
+</head>
+<body>
+<div class="demo">Demo mode: sample data saved only in this browser. Do not enter real patient details.</div>
+<div id="app"></div>
+<script>
+const KEY='sqm-demo-v1';
+const day=(n=0)=>{const d=new Date();d.setDate(d.getDate()+n);return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+const SLOTS=['09:00','09:30','10:00','10:30','11:00','11:30','12:00','14:00','14:30','15:00'];
+const ACTIVE=['Confirmed','Waiting','Called','In consultation','Skipped'];
+function seed(){
+ const s={nextPatient:1001,mins:5,depts:[['General Medicine','A'],['Cardiology','B'],['Dermatology','C'],['Orthopedics','D'],['Pediatrics','E'],['Neurology','F'],['ENT','G'],['Ophthalmology','H'],['Gynecology','I'],['Dental','J']].map(([name,p])=>({name,p,n:{}})),
+ doctors:[],patients:[],tokens:[],notes:[]};
+ s.depts.forEach((d,i)=>s.doctors.push({id:i+1,name:'Dr. Sample '+(i+1),dept:d.name,on:true}));
+ ['Asha (sample)','Ravi (sample)','Meena (sample)','John (sample)'].forEach((n,i)=>{
+  const p={id:'SQM-PAT-'+s.nextPatient++,name:n,phone:'900000000'+i};s.patients.push(p);
+  addToken(s,p,s.doctors[0],day(),SLOTS[i],'Appointment',i?'Waiting':'In consultation')});
+ return s}
+function addToken(s,p,doc,date,slot,type,status){
+ const d=s.depts.find(x=>x.name===doc.dept);
+ const n=d.n[date]=(d.n[date]||0)+1;
+ const t={id:Date.now()+Math.random(),no:d.p+String(n).padStart(3,'0'),pid:p.id,doc:doc.id,date,slot,type,status,q:n,log:[[status,new Date().toLocaleString()]]};
+ s.tokens.push(t);return t}
+let db,me=null,ui={dept:'General Medicine',doc:1,date:day(),sdoc:1,msg:''};
+function load(){try{db=JSON.parse(localStorage.getItem(KEY))}catch(e){}db=db||db_||seed()}
+let db_;
+function save(){db_=db;try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}}
+const esc=v=>String(v).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const hash=v=>[...v].reduce((h,c)=>(h*31+c.charCodeAt(0))|0,7);
+const doc=id=>db.doctors.find(d=>d.id==id)||{name:'Removed doctor',dept:'-'};
+const pat=id=>db.patients.find(p=>p.id===id)||{name:'?'};
+const queue=(d,date)=>db.tokens.filter(t=>t.doc==d&&t.date===date).sort((a,b)=>a.q-b.q);
+const note=(pid,text)=>db.notes.unshift({pid,text,at:new Date().toLocaleTimeString()});
+const opts=(list,sel)=>list.map(([v,l])=>`<option value="${esc(v)}" ${v==sel?'selected':''}>${esc(l)}</option>`).join('');
+const card=(title,body)=>`<section class="card"><h2>${title}</h2>${body}</section>`;
+const btn=(a,label,id='',cls='',off=false)=>`<button class="${cls}" data-a="${a}" data-id="${id}" ${off?'disabled':''}>${label}</button>`;
+const stats=a=>`<div class="grid">${a.map(([l,v])=>`<div class="card"><span class="num">${v}</span>${l}</div>`).join('')}</div>`;
+
+function picker(){
+ const docs=db.doctors.filter(d=>d.dept===ui.dept&&d.on);
+ if(!docs.some(d=>d.id==ui.doc))ui.doc=docs[0]?.id;
+ return `<label>Department<select data-ui="dept">${opts(db.depts.map(d=>[d.name,d.name]),ui.dept)}</select></label>
+ <label>Doctor<select data-ui="doc">${opts(docs.map(d=>[d.id,d.name]),ui.doc)}</select></label>`}
+function login(){return `<h1>Smart waiting.<br>Better healthcare.</h1><p>Book a hospital OPD visit, get a token and follow your place in the queue.</p>
+ ${card('Try a demo account',`<div class="row">${btn('demo','Patient','patient','p')}${btn('demo','Receptionist','staff')}${btn('demo','Administrator','admin')}</div>`)}
+ ${card('Patient login',`<form data-f="login" class="grid"><input name="phone" placeholder="Mobile number" required><input name="pin" type="password" placeholder="Password" required><button class="p">Log in</button></form>`)}
+ ${card('New patient',`<form data-f="register" class="grid"><input name="name" placeholder="Full name" required><input name="age" type="number" min="0" max="120" placeholder="Age" required><input name="phone" pattern="[0-9]{10}" placeholder="10-digit mobile" required><input name="pin" type="password" minlength="6" placeholder="Password (6+)" required><button class="p">Register</button></form>`)}`}
+function patient(){
+ const mine=db.tokens.filter(t=>t.pid===me.id).sort((a,b)=>(a.date+a.slot).localeCompare(b.date+b.slot));
+ const live=mine.filter(t=>ACTIVE.includes(t.status)&&t.date>=day());
+ const tickets=live.map(t=>{const q=queue(t.doc,t.date),ahead=['Waiting','Confirmed'].includes(t.status)?q.filter(x=>x.q<t.q&&['Confirmed','Waiting','Called','In consultation'].includes(x.status)).length:0;
+  const now=q.find(x=>['Called','In consultation'].includes(x.status));
+  return `<div class="ticket">Your token<b>${t.no}</b>${esc(doc(t.doc).name)}, ${esc(doc(t.doc).dept)}<br>${t.date} at ${t.slot}<hr>
+  Now serving ${now?now.no:'none'}<br>${ahead} ahead, about ${ahead*db.mins} min<br>Status: ${t.status}<br><small>Estimate only. Actual waiting time may vary.</small><br><br>
+  ${['Confirmed','Waiting','Skipped'].includes(t.status)?btn('Cancelled','Cancel appointment',t.id):''}</div>`}).join('');
+ const taken=queue(ui.doc,ui.date).filter(t=>t.status!=='Cancelled').map(t=>t.slot);
+ return `<p>${esc(me.name)}, patient ID ${me.id}</p>${tickets}
+ ${card('Book an appointment',`<p class="mute">City Demo Hospital</p><form data-f="book" class="grid">${picker()}<label>Date<input type="date" data-ui="date" value="${ui.date}" min="${day()}" required></label>
+ <label>Time<select name="slot" required>${SLOTS.map(s=>`<option value="${s}" ${taken.includes(s)?'disabled':''}>${s}${taken.includes(s)?' (booked)':''}</option>`).join('')}</select></label><button class="p">Confirm booking</button></form>`)}
+ ${card('Notifications',db.notes.filter(n=>n.pid===me.id).slice(0,6).map(n=>`<div class="item">${esc(n.text)} <span class="mute">${n.at}</span></div>`).join('')||'No notifications yet.')}
+ ${card('Appointment history',mine.map(t=>`<div class="item">${t.no}, ${t.date}, ${esc(doc(t.doc).name)}: ${t.status}</div>`).join('')||'Book your first appointment above.')}`}
+function staff(){
+ const q=queue(ui.sdoc,day()),c=s=>q.filter(t=>t.status===s).length;
+ const busy=c('Called')+c('In consultation');
+ const rows=q.map(t=>{const s=t.status,p=pat(t.pid);return `<div class="item row"><div><b>${t.no}</b> ${esc(p.name)}<div class="mute">${s}, ${t.type}, ${esc(p.phone||'')}</div></div><div>
+ ${s==='Confirmed'?btn('Waiting','Check in',t.id):''}${s==='Called'?btn('In consultation','Start',t.id,'p')+btn('Called','Recall',t.id):''}
+ ${s==='In consultation'?btn('Completed','Complete',t.id,'p'):''}${['Waiting','Called'].includes(s)?btn('Skipped','Skip',t.id):''}
+ ${s==='Skipped'?btn('Waiting','Return to queue',t.id):''}${['Confirmed','Waiting','Skipped'].includes(s)?btn('Cancelled','Cancel',t.id):''}</div></div>`}).join('');
+ return `<h2>Today's queue</h2><select data-ui="sdoc" aria-label="Doctor">${opts(db.doctors.map(d=>[d.id,d.name+', '+d.dept]),ui.sdoc)}</select><br><br>
+ ${stats([['Total',q.length],['Waiting',c('Waiting')],['In consultation',c('In consultation')],['Completed',c('Completed')],['Cancelled',c('Cancelled')]])}
+ ${card('Tokens',btn('next','Call next patient','','p',busy||!c('Waiting'))+(rows||'<p>No tokens for this doctor today.</p>'))}
+ ${card('Register a walk-in',`<form data-f="walk" class="grid"><input name="name" placeholder="Patient name" required><input name="phone" pattern="[0-9]{10}" placeholder="10-digit mobile" required>${picker()}<button class="p">Generate token</button></form>`)}`}
+function admin(){
+ const T=db.tokens,max=Math.max(1,...db.depts.map(d=>T.filter(t=>doc(t.doc).dept===d.name).length));
+ return `${stats([['Patients',db.patients.length],['Doctors',db.doctors.length],['Departments',db.depts.length],['Appointments',T.length],['Completed',T.filter(t=>t.status==='Completed').length],['Cancelled',T.filter(t=>t.status==='Cancelled').length]])}
+ ${card('Patients by department',db.depts.map(d=>{const n=T.filter(t=>doc(t.doc).dept===d.name).length;return `<div>${esc(d.name)}: ${n}<div class="bar" style="width:${n/max*100}%"></div></div>`}).join(''))}
+ ${card('Doctors',`<form data-f="doctor" class="grid"><input name="name" placeholder="Doctor name" required><select name="dept">${opts(db.depts.map(d=>[d.name,d.name]))}</select><button class="p">Add doctor</button></form>`+db.doctors.map(d=>`<div class="item row"><span>${esc(d.name)}, ${esc(d.dept)} ${d.on?'':'(unavailable)'}</span><span>${btn('toggle',d.on?'Mark unavailable':'Mark available',d.id)}</span></div>`).join(''))}
+ ${card('Settings',`<form data-f="mins" class="grid"><label>Minutes per consultation<input name="mins" type="number" min="1" max="60" value="${db.mins}"></label><button>Save</button></form><br>${btn('reset','Reset demo data')}`)}`}
+function render(){
+ document.getElementById('app').innerHTML=`<header><b>Smart Queue</b>${me?btn('out','Log out'):''}</header><main><p role="status" style="color:var(--ok)">${esc(ui.msg)}</p>${!me?login():me.role==='staff'?staff():me.role==='admin'?admin():patient()}</main>`}
+
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button[data-a]');if(!b)return;
+ const {a,id}=b.dataset;load();ui.msg='';
+ if(a==='demo')me=id==='patient'?{...db.patients[3],role:'patient'}:{role:id};
+ else if(a==='out')me=null;
+ else if(a==='reset'){db=seed();ui.msg='Demo data reset.'}
+ else if(a==='toggle'){const d=doc(id);d.on=!d.on}
+ else if(a==='next'){const q=queue(ui.sdoc,day());if(!q.some(t=>['Called','In consultation'].includes(t.status))){const t=q.find(t=>t.status==='Waiting');if(t)setStatus(t,'Called')}}
+ else{const t=db.tokens.find(t=>t.id==id);if(t)setStatus(t,a)}
+ save();render()});
+function setStatus(t,s){
+ if(t.status==='Skipped'&&s==='Waiting')t.q=Math.min(...queue(t.doc,t.date).filter(x=>x.status==='Waiting').map(x=>x.q),t.q+1)-.5;
+ t.status=s;t.log.push([s,new Date().toLocaleString()]);
+ note(t.pid,`Token ${t.no}: ${s==='Called'?'it is your turn, please go in':s}`);
+ if(s==='Called'){const n=queue(t.doc,t.date).find(x=>x.status==='Waiting');if(n)note(n.pid,`Token ${n.no}: your turn is approaching`)}}
+document.addEventListener('change',e=>{const k=e.target.dataset.ui;if(k&&e.target.value){ui[k]=e.target.value;render()}});
+document.addEventListener('submit',e=>{
+ e.preventDefault();load();ui.msg='';
+ const f=e.target.dataset.f,v=Object.fromEntries(new FormData(e.target));
+ const find=()=>db.patients.find(p=>p.phone===v.phone);
+ const create=()=>{const p={id:'SQM-PAT-'+db.nextPatient++,name:v.name,phone:v.phone,age:v.age};db.patients.push(p);return p};
+ if(f==='login'){const p=find();if(p&&p.hash===hash(v.pin))me={...p,role:'patient'};else ui.msg='Mobile number or password is incorrect.'}
+ if(f==='register'){if(find())ui.msg='This mobile number is already registered.';else{const p=create();p.hash=hash(v.pin);me={...p,role:'patient'}}}
+ if(f==='book'||f==='walk'){
+  const walk=f==='walk',date=walk?day():ui.date,p=walk?(find()||create()):me,d=doc(ui.doc);
+  if(!ui.doc||date<day())ui.msg='Choose an available doctor and a valid date.';
+  else if(db.tokens.some(t=>t.pid===p.id&&t.doc==d.id&&t.date===date&&ACTIVE.includes(t.status)))ui.msg='This patient already has a token with this doctor on that date.';
+  else if(!walk&&queue(d.id,date).some(t=>t.slot===v.slot&&t.status!=='Cancelled'))ui.msg='That time is already booked.';
+  else{const t=addToken(db,p,d,date,walk?'Walk-in':v.slot,walk?'Walk-in':'Appointment',walk?'Waiting':'Confirmed');note(p.id,`Booking confirmed. Your token is ${t.no}.`);ui.msg='Token '+t.no+' generated.';if(walk)ui.sdoc=d.id}}
+ if(f==='doctor'){db.doctors.push({id:Date.now(),name:v.name,dept:v.dept,on:true});ui.msg='Doctor added.'}
+ if(f==='mins'){db.mins=Math.max(1,+v.mins||5);ui.msg='Saved.'}
+ save();render()});
+addEventListener('storage',()=>{load();render()});
+load();save();render();
+</script>
+</body>
+</html>
